@@ -1,0 +1,133 @@
+# Face Analysis Pipeline Configuration
+
+# Model
+model:
+  backbone: "dinov2_vitl14_reg"  # DINOv2 ViT-L/14 (swap to DINOv3 when available)
+  patch_size: 14
+  embed_dim: 1024
+  num_patches_side: 16  # 224 / 14
+  freeze_backbone: true
+  input_size: 224
+
+# Features (8 total, scored 1-5)
+features:
+  - name: "active_acne"
+    source: "acne_det"
+    task: "detection"
+    subtypes: ["comedones", "papules_pustules", "nodules_cysts", "inflammation"]
+
+  - name: "acne_scars"
+    source: "isgd"  # limited data, rely on transfer
+    task: "classification"
+    subtypes: ["ice_pick", "boxcar", "rolling"]
+
+  - name: "skin_quality"
+    source: "isgd"
+    task: "classification"
+    isgd_labels: ["oily", "clear_skin"]
+    subtypes: ["pore_density", "oiliness", "dryness"]
+
+  - name: "pigmentation"
+    source: "isgd"  # no direct dataset
+    task: "classification"
+    subtypes: ["melasma", "post_acne_marks", "sun_spots"]
+
+  - name: "wrinkles"
+    source: "isgd+ffhq"
+    task: "classification+segmentation"
+    isgd_labels: ["wrinkles"]
+    subtypes: ["forehead_glabella", "crows_feet", "nasolabial_marionette"]
+
+  - name: "sagging_volume"
+    source: "isgd"
+    task: "classification"
+    isgd_labels: ["chubby"]
+    subtypes: ["tear_trough", "midface_flattening", "jowl_formation"]
+
+  - name: "under_eye"
+    source: "isgd"
+    task: "classification"
+    isgd_labels: ["bags_under_eyes"]
+    subtypes: ["puffiness", "dark_circles"]
+
+  - name: "hair_health"
+    source: "isgd"
+    task: "classification"
+    isgd_labels: ["receding_hairline"]
+    subtypes: ["hairline_recession", "miniaturization", "overall_density"]
+
+# ISGD Dataset
+isgd:
+  kaggle_dataset: "himalrana2610/indian-skincare-and-grooming-dataset"
+  relevant_labels:
+    - "bags_under_eyes"
+    - "wrinkles"
+    - "receding_hairline"
+    - "oily"
+    - "clear_skin"
+    - "chubby"
+  binary_to_severity_method: "logit_scaling"  # scale sigmoid outputs to 1-5
+  train_split: 0.8
+  val_split: 0.1
+  test_split: 0.1
+
+# FFHQ-Wrinkle Dataset
+ffhq_wrinkle:
+  github_repo: "labhai/ffhq-wrinkle-dataset"
+  mask_type: "manual"  # use only manual masks
+  train_split: 0.8
+  val_split: 0.1
+  test_split: 0.1
+
+# Acne-DET Dataset
+acne_det:
+  roboflow_workspace: "acne-vulgaris-detection"
+  roboflow_project: "acne04-detection"
+  roboflow_version: 1
+  format: "yolov8"
+  severity_heuristic: "count_and_size"  # count, avg size, bounding circle
+  train_split: 0.8
+  val_split: 0.1
+  test_split: 0.1
+
+# Training - ISGD heads
+training_isgd:
+  batch_size: 512
+  num_epochs: 30
+  learning_rate: 4.0e-3
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+  warmup_epochs: 3
+  label_smoothing: 0.1
+
+# Training - Wrinkle segmentation
+training_wrinkle:
+  batch_size: 256
+  num_epochs: 40
+  learning_rate: 2.0e-3
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+  warmup_epochs: 5
+
+# Training - Acne detection
+training_acne:
+  batch_size: 64
+  num_epochs: 50
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  scheduler: "cosine"
+  warmup_epochs: 5
+
+# Evaluation
+evaluation:
+  metrics: ["mae", "rmse", "accuracy_within_1", "correlation"]
+  visualization: true
+
+# Device
+device: "auto"  # auto-detect: mps > cuda > cpu
+
+# Logging
+logging:
+  tensorboard_dir: "runs"
+  save_dir: "checkpoints"
+  log_interval: 10

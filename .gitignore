@@ -1,0 +1,36 @@
+# Data & model artifacts
+datasets_raw/
+checkpoints/*.pt
+checkpoints/*.png
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environment
+.env
+.venv/
+env/
+venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Gradio
+.gradio/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+runs/
+*.log
