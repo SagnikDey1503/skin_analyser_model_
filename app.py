@@ -1,14 +1,26 @@
 """Gradio web interface for face analysis."""
 
-import os
-import random
 from pathlib import Path
+
+# Pydantic v2 + FastAPI can emit JSON Schema with `additionalProperties: true` (bool).
+# Gradio 4.44's gradio_client passes that into get_type(), which expects a dict.
+import gradio_client.utils as _gradio_client_utils
+
+_orig_json_schema_to_py = _gradio_client_utils._json_schema_to_python_type
+
+
+def _json_schema_to_python_type(schema, defs):
+    if isinstance(schema, bool):
+        return "Any"
+    return _orig_json_schema_to_py(schema, defs)
+
+
+_gradio_client_utils._json_schema_to_python_type = _json_schema_to_python_type
 
 import cv2
 import gradio as gr
 import numpy as np
 import torch
-import yaml
 from PIL import Image
 from torchvision import transforms
 
@@ -86,7 +98,6 @@ def draw_acne_overlay(img, obj_map):
     overlay = img.copy()
     h, w = overlay.shape[:2]
     gh, gw = obj_map.shape
-    # Use adaptive threshold: mean + 1.5*std to only highlight true detections
     threshold = max(0.5, obj_map.mean() + 1.5 * obj_map.std())
     for gy in range(gh):
         for gx in range(gw):
@@ -99,67 +110,71 @@ def draw_acne_overlay(img, obj_map):
     return overlay
 
 
-def get_isgd_samples():
-    img_dir = Path("datasets_raw/isgd/Images")
-    if not img_dir.exists():
-        return []
-    imgs = sorted(img_dir.glob("*.jpg"))[:100]
-    return [str(p) for p in imgs]
+def draw_combined_overlay(img, wrinkle_mask, acne_obj):
+    """Single report image: wrinkle tint + acne circles."""
+    return draw_acne_overlay(draw_wrinkle_overlay(img.copy(), wrinkle_mask), acne_obj)
 
 
-def analyze(image, isgd_path):
+def analyze(image):
     if MODEL is None:
         load_model()
 
-    if image is not None:
-        inp = image
-    elif isgd_path:
-        inp = np.array(Image.open(isgd_path).convert("RGB"))
-    else:
-        return None, None, "Upload an image or select a sample."
+    if image is None:
+        return (
+            "<p>Upload one front face photo.</p>",
+            None,
+            "No image",
+        )
 
+    inp = image
     tensor = preprocess(inp).to(DEVICE)
     with torch.no_grad():
         results = MODEL.predict_all(tensor)
 
-    # Scores HTML
     NO_DATA = {"acne_scars", "pigmentation"}
-    html = ['<div style="font-family:Arial,sans-serif;"><h3>Scores (1-5)</h3>']
+    html = [
+        '<div style="font-family:system-ui,Segoe UI,sans-serif;max-width:520px;">',
+        "<h2>Skin analysis report</h2>",
+        "<p style='color:#555;font-size:14px;'>Scores are on a 1–5 scale (model output).</p>",
+        "<h3>Scores</h3>",
+    ]
     for feat in FaceAnalyzer.FEATURE_NAMES:
         if feat in NO_DATA:
-            html.append(f'<div style="margin:6px 0;opacity:0.4;"><b>{FEATURE_INFO[feat]}</b>'
-                        f'<div style="margin:4px 0;color:#999;font-size:13px;">No dataset available</div></div>')
+            html.append(
+                f'<div style="margin:8px 0;opacity:0.5;"><b>{FEATURE_INFO[feat]}</b>'
+                f'<div style="margin:4px 0;color:#888;font-size:13px;">No dataset available</div></div>'
+            )
         else:
             v = results[feat]
             score = v.squeeze().item() if v.numel() == 1 else v[0].item()
-            html.append(f'<div style="margin:6px 0;"><b>{FEATURE_INFO[feat]}</b>{severity_bar(score)}</div>')
-    html.append('</div>')
+            html.append(f'<div style="margin:8px 0;"><b>{FEATURE_INFO[feat]}</b>{severity_bar(score)}</div>')
+    html.append(
+        "<h3 style='margin-top:20px;'>Annotated image</h3>"
+        "<p style='font-size:13px;color:#444;'>Warm tint highlights wrinkle-prone regions; "
+        "<b style='color:#c00;'>red circles</b> mark acne detections.</p>"
+        "</div>"
+    )
 
-    # Annotations
     disp = cv2.resize(inp, (448, 448))
     wrk_mask = results["wrinkle_mask"][0, 0].cpu().numpy()
     acne_obj = results["acne_objectness"][0].cpu().numpy()
-    wrk_img = draw_wrinkle_overlay(disp.copy(), wrk_mask)
-    acne_img = draw_acne_overlay(disp.copy(), acne_obj)
-    combined = np.hstack([wrk_img, acne_img])
+    combined = draw_combined_overlay(disp, wrk_mask, acne_obj)
 
     return "\n".join(html), combined, None
 
 
 def build_app():
-    samples = get_isgd_samples()
     with gr.Blocks(title="Face Analysis", theme=gr.themes.Soft()) as app:
-        gr.Markdown("# Face Analysis Tool\nUpload a face image or select from ISGD validation set.")
+        gr.Markdown("# Face Analysis\nUpload **one** clear front-face photo.")
         with gr.Row():
             with gr.Column():
-                img_in = gr.Image(label="Upload Face Image", type="numpy")
-                sample_dd = gr.Dropdown(choices=[""] + samples, label="Or select ISGD sample", value="")
+                img_in = gr.Image(label="Face photo", type="numpy")
                 btn = gr.Button("Analyze", variant="primary")
             with gr.Column():
-                scores_html = gr.HTML(label="Scores")
-        annot_img = gr.Image(label="Annotations (Left: Wrinkles, Right: Acne)")
+                scores_html = gr.HTML(label="Report")
+        annot_img = gr.Image(label="Annotated findings (wrinkles + acne)")
         status = gr.Textbox(visible=False)
-        btn.click(analyze, [img_in, sample_dd], [scores_html, annot_img, status])
+        btn.click(analyze, [img_in], [scores_html, annot_img, status])
     return app
 
 

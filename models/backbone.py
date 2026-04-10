@@ -3,13 +3,20 @@
 import torch
 import torch.nn as nn
 
+# Pin hub revision: dinov2 `main` uses PEP604 unions (`float | None`) that require Python 3.10+.
+_DINOV2_HUB_REV = "b48308a394a04ccb9c4dd3a1f0a4daa1ce0579b8"
+
 
 class DINOBackbone(nn.Module):
     """Frozen DINOv2 ViT-L backbone. Outputs patch tokens only (no CLS)."""
 
     def __init__(self, model_name: str = "dinov2_vitl14_reg"):
         super().__init__()
-        self.model = torch.hub.load("facebookresearch/dinov2", model_name)
+        repo = f"facebookresearch/dinov2:{_DINOV2_HUB_REV}"
+        # Commit SHAs are not listed as branches/tags; hub would reject ref without this flag.
+        self.model = torch.hub.load(
+            repo, model_name, trust_repo=True, skip_validation=True
+        )
         self.model.eval()
         for p in self.model.parameters():
             p.requires_grad = False
