@@ -1,6 +1,8 @@
 # Data & model artifacts
 datasets_raw/
 checkpoints/*.pt
+# Ship this one for Render / API (default FACE_ANALYSIS_CHECKPOINT)
+!checkpoints/face_analyzer_full.pt
 checkpoints/*.png
 
 # Python
