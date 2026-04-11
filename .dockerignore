@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.DS_Store
+.gradio
+runs
+datasets_raw
+data
+evaluation
+*.log
+# Keep checkpoints/face_analyzer_full.pt (not ignored by .gitignore)

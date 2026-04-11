@@ -230,3 +230,49 @@ Input Image (B, 3, 224, 224)
    |         |           |
  7 logits  mask+patches  obj+severity
 ```
+
+## Deploy on Hugging Face Spaces (Docker API)
+
+This repo includes a `Dockerfile` that runs `api_server.py` on port **7860** with the same **`POST /analyze`** contract as SkinFit (`multipart` field `image`, optional header `X-API-Key` if you set `FACE_ANALYSIS_API_KEY`).
+
+### 1. README header for the Space
+
+When the Space repo’s root `README.md` is used for Hugging Face metadata, put this **at the very top** of that file (or paste it in the Space README on the Hub):
+
+```yaml
+---
+title: Face Analysis API
+emoji: 🧴
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+---
+```
+
+### 2. Checkpoint
+
+Ensure `checkpoints/face_analyzer_full.pt` is in the repository pushed to the Hub (use [Git LFS](https://git-lfs.github.com/) if the file is large). On first start the DINOv2 backbone is downloaded via `torch.hub` (needs outbound network).
+
+### 3. Create the Space
+
+1. [Create a new Space](https://huggingface.co/new-space), choose **Docker**, connect this GitHub repo (or `git push` from your machine).
+2. Under **Settings → Repository secrets**, optionally add `FACE_ANALYSIS_API_KEY` (must match SkinFit `FACE_ANALYSIS_SERVICE_SECRET`).
+3. Optional: set `CORS_ORIGINS` to your web app origin (comma-separated); default `*` works for server-to-server calls from Render.
+
+### 4. Point SkinFit at the Space
+
+Use the Space’s API host (no trailing slash):
+
+`https://YOUR_USERNAME-YOUR_SPACE_NAME.hf.space`
+
+Set in SkinFit / Render:
+
+- `FACE_ANALYSIS_SERVICE_URL` = `https://YOUR_USERNAME-YOUR_SPACE_NAME.hf.space`
+- `FACE_ANALYSIS_SERVICE_SECRET` = same value as `FACE_ANALYSIS_API_KEY` on the Space (if you enabled it)
+
+First request after idle can take **1–2+ minutes** (cold start + hub download). Keep `FACE_ANALYSIS_TIMEOUT_MS` high (e.g. `120000`) on the Next.js side.
+
+### 5. CPU vs GPU
+
+The `Dockerfile` installs **CPU** PyTorch. ViT-L inference is heavy on CPU; if the Space runs out of memory or is too slow, switch the Space hardware to a **GPU** tier in Space settings and change the install line to CUDA-enabled `torch`/`torchvision` wheels (see [PyTorch install](https://pytorch.org/get-started/locally/)).
