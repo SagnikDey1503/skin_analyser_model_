@@ -1,3 +1,14 @@
+---
+title: Skinfit Face Analysis API
+emoji: 🧴
+colorFrom: blue
+colorTo: indigo
+sdk: docker
+app_port: 7860
+short_description: FastAPI inference for SkinFit (POST /analyze)
+pinned: false
+---
+
 # Face Analysis Model
 
 Multi-task face analysis built on a frozen DINOv2 ViT-L/14 backbone with three task-specific heads: classification, wrinkle segmentation, and acne detection. Given a face image, the model produces severity scores (1-5) for eight skin features, a pixel-level wrinkle mask, and a patch-level acne objectness map.
@@ -237,18 +248,7 @@ This repo includes a `Dockerfile` that runs `api_server.py` on port **7860** wit
 
 ### 1. README header for the Space
 
-When the Space repo’s root `README.md` is used for Hugging Face metadata, put this **at the very top** of that file (or paste it in the Space README on the Hub):
-
-```yaml
----
-title: Face Analysis API
-emoji: 🧴
-colorFrom: blue
-colorTo: indigo
-sdk: docker
-app_port: 7860
----
-```
+Hugging Face reads **YAML frontmatter at the very top** of root `README.md` (this file already includes it). For **Docker** Spaces use `sdk: docker` and `app_port: 7860` — do **not** use the Hub’s default template line `app_file: app.py` (that is for Gradio).
 
 ### 2. Checkpoint
 
