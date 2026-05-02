@@ -304,3 +304,157 @@ async def analyze(
         "detected_regions": detected,
         **({"overlayDataUri": overlay_data_uri} if overlay_data_uri else {}),
     }
+
+
+async def _decode_upload_async(upload: UploadFile) -> np.ndarray:
+    raw = await upload.read()
+    if not raw or len(raw) < 32:
+        raise HTTPException(status_code=400, detail="Empty or invalid image")
+    try:
+        return np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Could not decode image: {e}") from e
+
+
+@app.post("/analyze_v2")
+async def analyze_v2(
+    centre: UploadFile = File(..., description="Front neutral"),
+    left: UploadFile = File(...),
+    right: UploadFile = File(...),
+    eyes_closed: UploadFile = File(...),
+    smiling: UploadFile = File(...),
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> dict:
+    """
+    Five-angle kAI analysis. Primary inference on `centre`; smiling vs centre for dynamic wrinkle proxy.
+    Eight clinical parameters remain pending until dedicated heads + in-clinic calibration exist.
+    """
+    _check_api_key(x_api_key)
+    if MODEL is None or DEVICE is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+
+    arr_c = await _decode_upload_async(centre)
+    await _decode_upload_async(left)
+    await _decode_upload_async(right)
+    await _decode_upload_async(eyes_closed)
+    arr_s = await _decode_upload_async(smiling)
+
+    tensor_c = preprocess_rgb(arr_c).to(DEVICE)
+    tensor_s = preprocess_rgb(arr_s).to(DEVICE)
+    with torch.no_grad():
+        results_c = MODEL.predict_all(tensor_c)
+        results_s = MODEL.predict_all(tensor_s)
+
+    def f(res: dict, name: str) -> float:
+        t = res[name]
+        v = t.squeeze().item() if t.numel() == 1 else float(t[0].item())
+        return round(float(v), 2)
+
+    active_acne = f(results_c, "active_acne")
+    skin_quality_sev = f(results_c, "skin_quality")
+    wrinkle_sev = f(results_c, "wrinkles")
+    sagging = f(results_c, "sagging_volume")
+
+    wm_c = results_c["wrinkle_mask"][0, 0].cpu().numpy()
+    wm_s = results_s["wrinkle_mask"][0, 0].cpu().numpy()
+    ao_c = results_c["acne_objectness"][0].cpu().numpy()
+
+    # Dynamic wrinkle activity proxy: extra activation in smile vs neutral (0–1 scale)
+    diff = np.abs(wm_s.astype(np.float64) - wm_c.astype(np.float64))
+    dynamic_proxy = float(np.clip(diff.mean() * 2.0, 0.0, 1.0))
+    static_proxy = float(np.clip(wm_c.mean(), 0.0, 1.0))
+
+    acne_100 = severity_to_clarity(active_acne)
+    wrinkles_100 = severity_to_clarity(wrinkle_sev)
+    elasticity_100 = severity_to_clarity(sagging)
+    skin_quality_100 = severity_to_clarity(skin_quality_sev)
+
+    # Pigmentation head is a stub in FaceAnalyzer — always pending in v2
+    pig_tensor = f(results_c, "pigmentation")
+    pigmentation_is_stub = abs(pig_tensor - 2.5) < 0.01
+
+    def param_ai(key: str, value: int, extras: dict | None = None) -> dict:
+        out = {"value": value, "source": "ai", "severity_flag": False}
+        if extras:
+            out["extras"] = extras
+        return {key: out}
+
+    def param_pending(key: str) -> dict:
+        return {key: {"value": None, "source": "pending", "severity_flag": False}}
+
+    wr_extras = {
+        "dynamic_wrinkle_proxy": round(dynamic_proxy, 4),
+        "static_wrinkle_proxy": round(static_proxy, 4),
+    }
+    params: dict = {}
+    params.update(param_ai("acne_pimples", acne_100))
+    params.update(param_ai("wrinkles", wrinkles_100, wr_extras))
+    params.update(param_ai("elasticity", elasticity_100))
+    params.update(param_ai("skin_quality", skin_quality_100))
+    params.update(param_pending("acne_scars"))
+    params.update(param_pending("pores"))
+    if pigmentation_is_stub:
+        params.update(param_pending("pigmentation"))
+    else:
+        params.update(param_ai("pigmentation", severity_to_clarity(pig_tensor)))
+    params.update(param_pending("uniformity"))
+    params.update(param_pending("sebum"))
+    params.update(param_pending("hydration"))
+    params.update(param_pending("redness"))
+    params.update(param_pending("tone_evenness"))
+    params.update(param_pending("uv_damage"))
+
+    ai_values = [acne_100, wrinkles_100, elasticity_100, skin_quality_100]
+    if not pigmentation_is_stub:
+        ai_values.append(severity_to_clarity(pig_tensor))
+    overall_kai = int(round(sum(ai_values) / len(ai_values)))
+
+    detected = extract_regions(wm_c, ao_c)
+    overlay_data_uri = ""
+    try:
+        max_side = 960
+        h0, w0 = arr_c.shape[0], arr_c.shape[1]
+        if max(h0, w0) > max_side:
+            scale = max_side / max(h0, w0)
+            nw, nh = int(w0 * scale), int(h0 * scale)
+            disp = cv2.resize(arr_c, (nw, nh), interpolation=cv2.INTER_AREA)
+        else:
+            disp = arr_c.copy()
+        combined_rgb = draw_combined_overlay(disp, wm_c, ao_c)
+        overlay_data_uri = overlay_to_data_uri_jpeg(combined_rgb)
+    except Exception as e:
+        print(f"overlay build failed (v2): {e}")
+
+    return {
+        "ok": True,
+        "overallKaiScore": overall_kai,
+        "params": params,
+        "legacyMetrics": {
+            "acne": acne_100,
+            "wrinkles": wrinkles_100,
+            "pigmentation": 72 if pigmentation_is_stub else severity_to_clarity(pig_tensor),
+            "hydration": skin_quality_100,
+            "texture": int(
+                round(
+                    (
+                        severity_to_clarity(f(results_c, "sagging_volume"))
+                        + severity_to_clarity(f(results_c, "under_eye"))
+                        + severity_to_clarity(f(results_c, "hair_health"))
+                    )
+                    / 3.0
+                )
+            ),
+            "overall_score": overall_kai,
+        },
+        "modelFeatureScores": {
+            "active_acne": active_acne,
+            "skin_quality": skin_quality_sev,
+            "wrinkle_severity": wrinkle_sev,
+            "sagging_volume": sagging,
+            "under_eye": f(results_c, "under_eye"),
+            "hair_health": f(results_c, "hair_health"),
+            "pigmentation_model": None if pigmentation_is_stub else pig_tensor,
+        },
+        "detected_regions": detected,
+        **({"overlayDataUri": overlay_data_uri} if overlay_data_uri else {}),
+    }
